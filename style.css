@@ -285,6 +285,8 @@ body[data-page="timer"] { background: transparent; }
 .rpe i.on.work { background: var(--work); }
 .next { margin-top: auto; display: flex; align-items: center; gap: 12px; padding: 14px; border-radius: 20px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); }
 .timer .spacer { flex: 1; min-height: 16px; }
+.voicewarn { display: flex; align-items: center; gap: 10px; width: 100%; margin-bottom: 10px; padding: 12px 14px; border-radius: 16px; background: #ffd60a; color: #1a1400; font-size: 15px; font-weight: 600; text-align: left; border: 0; }
+.voicewarn svg { width: 22px; height: 22px; flex: none; }
 .next .nb { width: 6px; height: 40px; border-radius: 3px; flex: none; background: var(--t2); }
 .next .nb.work { background: var(--work); }
 .next .nb.warmup, .next .nb.recovery, .next .nb.cooldown { background: var(--rest); }

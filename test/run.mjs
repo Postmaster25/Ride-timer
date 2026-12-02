@@ -59,8 +59,18 @@ test('cues for the spec example', () => {
   const steps = SAMPLE.weeks[0].days[1].steps.map(s => scaledStep(s, SAMPLE, 235));
   const lines = say(buildCues(steps, 'SS'));
   const expect = [
-    '0 Warm-up, 10 minutes',
-    '360 Go.', '390 Ease.', '450 Go.', '480 Ease.',
+    '0 Warm-up, 6 minutes',
+    // Openers get the same cues as the main intervals.
+    '345 Next interval starting in 15 seconds: 200 to 220 watts for 30 seconds',
+    '355 5.', '356 4.', '357 3.', '358 2.', '359 1.',
+    '360 200 to 220 watts 30 seconds',
+    '385 5.', '386 4.', '387 3.', '388 2.', '389 1.',
+    '390 Recovery, 1 minute',
+    '435 Next interval starting in 15 seconds: 200 to 220 watts for 30 seconds',
+    '445 5.', '446 4.', '447 3.', '448 2.', '449 1.',
+    '450 200 to 220 watts 30 seconds',
+    '475 5.', '476 4.', '477 3.', '478 2.', '479 1.',
+    '480 Recovery, 2 minutes',
     '585 Next interval starting in 15 seconds: 205 watts for 10 minutes',
     '595 5.', '596 4.', '597 3.', '598 2.', '599 1.',
     '600 Rep 1 of 2. 205 watts 10 minutes',

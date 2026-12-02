@@ -12,11 +12,29 @@ export class Voice {
   sources = [];
   offset = null; // audio clock minus wall clock (s) when last scheduled
   loading = null;
+  // true: play over other apps' audio (Apple Music keeps going, but the
+  // ringer switch must be on). false: work on silent, but pause other audio.
+  mix = false;
+  made = 0;
 
-  // Call from a tap: iOS only starts audio inside a user gesture.
+  // Audio is playing and cues scheduled on it will be heard.
+  get running() { return !!this.ctx && this.ctx.state === 'running'; }
+
+  // Call from a tap: iOS only starts audio inside a user gesture. Also call it
+  // from any later tap: if iOS interrupted the audio (another app played
+  // sound, or the app was left), this brings it back, building a new audio
+  // context when the old one won't restart.
   unlock() {
-    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch { /* ignore */ }
+    try { if (navigator.audioSession) navigator.audioSession.type = this.mix ? 'ambient' : 'playback'; } catch { /* ignore */ }
     const AC = window.AudioContext || window.webkitAudioContext;
+    if (this.ctx && this.ctx.state !== 'running' && performance.now() - this.made > 1500) {
+      // A context iOS interrupted often never resumes; start a fresh one
+      // while we still have the tap. Decoded clips work in any context.
+      this.cancel();
+      const old = this.ctx;
+      this.ctx = null;
+      old.close().catch(() => {});
+    }
     if (!this.ctx && AC) {
       this.ctx = new AC();
       // A near-silent tone keeps the audio graph running between cues.
@@ -25,6 +43,8 @@ export class Voice {
       gain.gain.value = 0.0001;
       osc.connect(gain).connect(this.ctx.destination);
       osc.start();
+      this.offset = null;
+      this.made = performance.now();
     }
     if (this.ctx) this.ctx.resume().catch(() => {});
     if ('speechSynthesis' in window) {
@@ -32,6 +52,12 @@ export class Voice {
       u.volume = 0;
       speechSynthesis.speak(u);
     }
+  }
+
+  // Without a tap: ask a suspended context to carry on (works after some
+  // interruptions on iOS; otherwise the next tap's unlock() fixes it).
+  wake() {
+    if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') this.ctx.resume().catch(() => {});
   }
 
   async loadManifest() {
@@ -89,7 +115,7 @@ export class Voice {
   // Seconds the audio clock has fallen behind the wall clock since scheduling
   // (iOS suspends it in some cases); the caller reschedules when this grows.
   drift() {
-    if (!this.ctx || this.offset == null) return 0;
+    if (!this.running || this.offset == null) return 0;
     return (Date.now() / 1000 + this.offset) - this.ctx.currentTime;
   }
 

@@ -61,19 +61,23 @@ export function buildCues(steps, workoutCode, outdoor = false) {
   let t = 0;
   const laid = steps.map(s => { const x = { ...s, start: t, end: t + s.seconds }; t = x.end; return x; });
   let warmupSaid = false;
+  // Openers ('short' steps before the first main interval) get the same cues
+  // as the main intervals (Cody's call, Dec 2026); 'short' later on stays "Go"/"Ease".
+  const firstMain = laid.findIndex(s => s.type === 'work' && s.cue == null);
+  const modeOf = (s, i) => (s.cue === 'short' && (firstMain < 0 || i < firstMain) ? undefined : s.cue);
 
   laid.forEach((step, i) => {
     const prev = laid[i - 1];
-    const mode = step.cue; // undefined = full, 'short', 'none'
+    const mode = modeOf(step, i); // undefined = full, 'short', 'none'
     if (mode === 'none') return;
     for (const extra of step.extraCues || []) add(step.start + extra.atSeconds, [extra.say]);
     const isV30Effort = v30 && step.type === 'work' && step.seconds <= 30;
     const isV30Rest = v30 && step.type === 'recovery' && step.seconds <= 15;
 
     if (step.type === 'warmup' && !warmupSaid && mode !== 'short') {
-      // The warm-up runs until the first full-cue step, so openers count toward it.
+      // The warm-up runs until the first full-cue step.
       let j = i + 1;
-      while (j < laid.length && (laid[j].type === 'warmup' || laid[j].cue === 'short' || laid[j].cue === 'none')) j++;
+      while (j < laid.length && (laid[j].type === 'warmup' || modeOf(laid[j], j) === 'short' || laid[j].cue === 'none')) j++;
       add(step.start, ['Warm-up,', ...durSegs(laid[j - 1].end - step.start)]);
       warmupSaid = true;
     }

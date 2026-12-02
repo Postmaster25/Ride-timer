@@ -15,10 +15,12 @@ Outdoor rides (`"outdoor": true`) are spoken and described by heart rate and eff
 
 ## How it works
 
-- **Voice:** cues are recorded clips played through Web Audio. The whole ride's cues are scheduled ahead of time on the audio clock, so they keep playing with the screen locked and the silent switch on. Phase 1 showed that built-in speech synthesis does not. Each cue is built from short phrases ("Rep 2 of 2.", "205 watts", "12 minutes"), so any FTP works. A phrase with no clip falls back to built-in speech.
+- **Voice:** cues are recorded clips played through Web Audio. The whole ride's cues are scheduled ahead of time on the audio clock, so they keep playing with the screen locked and the silent switch on. Phase 1 showed that built-in speech synthesis does not. Each cue is built from short phrases ("Rep 2 of 2.", "205 watts", "12 minutes"), so any FTP works. A phrase with no clip falls back to built-in speech. By default the audio session is `playback`, which works with the silent switch on but pauses other apps' music. **Settings, Play over music** switches it to `ambient`: Apple Music keeps playing under the cues (iOS gives web apps no way to lower, or "duck", other audio), but the ringer switch must be on and the near-silent keep-alive loop is not played. If iOS stops the audio (another app plays sound, or the app is left), the timer shows a yellow banner and the next tap anywhere restarts the voice.
+- **Ride state:** the running ride (which ride, start time, pauses, FTP) is saved on every start, pause and resume. If iOS drops the page while it is in the background, reopening it goes straight back to the timer at the right time; a tap turns the voice back on.
 - **Timing:** everything is computed from `Date.now()`. Timers only decide when to look at the clock.
 - **Keep awake:** Screen Wake Lock API, with a hidden looping video as a fallback, plus a near-silent audio loop that keeps iOS treating the page as playing audio.
 - **Offline:** `sw.js` caches the app and every clip. Bump `VERSION` in `sw.js` with every change; phones pick up the new version the next time the app opens, and never in the middle of a ride.
+- **Openers:** `cue: "short"` steps before the first main interval (warm-up openers) get the full cues, like the main intervals. A `short` step later in a ride still gets only "Go" and "Ease".
 - **Test rides:** rides whose `workoutCode` is `T`, `B` or `M` (optionally followed by digits, such as `T30`) get the plain test countdown. `V30` gets the 30/15 "Go" and "Ease" cues.
 
 ## Files
