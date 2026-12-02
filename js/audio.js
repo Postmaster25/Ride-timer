@@ -47,11 +47,9 @@ export class Voice {
       this.made = performance.now();
     }
     if (this.ctx) this.ctx.resume().catch(() => {});
-    if ('speechSynthesis' in window) {
-      const u = new SpeechSynthesisUtterance(' ');
-      u.volume = 0;
-      speechSynthesis.speak(u);
-    }
+    // No silent speech "primer" here: on iOS, speech takes over the audio
+    // session and interrupted the clips right as a ride started. Every
+    // phrase has a clip, so speech is only a rare fallback.
   }
 
   // Without a tap: ask a suspended context to carry on (works after some
