@@ -35,6 +35,7 @@ const state = {
   ftp: store.get('ftp', 235),
   ftpHistory: store.get('ftpHistory', []), // newest first: { date: 'YYYY-MM-DD', from, to }
   voiceOn: store.get('voiceOn', true),
+  mixMusic: store.get('mixMusic', false), // cues play over Apple Music etc.
   skips: store.get('skips', {}),
 };
 const save = key => store.set(key, state[key]);
@@ -42,6 +43,11 @@ const save = key => store.set(key, state[key]);
 const voice = new Voice();
 const wake = new Wake($('#wakeVideo'));
 const keepAlive = $('#keepAliveAudio');
+voice.mix = state.mixMusic;
+// The silent audio loop keeps iOS treating the page as playing audio, but a
+// playing audio element also pauses other apps' music, so it is off when
+// cues should mix with music.
+const keepAliveOn = () => { if (!voice.mix) keepAlive.play().catch(() => {}); };
 
 // ---------- icons ----------
 const svg = (body, fill = false) => `<svg viewBox="0 0 24 24" ${fill ? 'fill="currentColor"' : 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'}>${body}</svg>`;
@@ -62,6 +68,7 @@ const ICON = {
   pause: svg('<rect x="6" y="4" width="4.5" height="16" rx="1.5"/><rect x="13.5" y="4" width="4.5" height="16" rx="1.5"/>', true),
   stop: svg('<rect x="5" y="5" width="14" height="14" rx="3"/>', true),
   lock: svg('<rect x="4" y="11" width="16" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
+  music: svg('<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>'),
   volume: svg('<path d="M11 5L6 9H3v6h3l5 4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>'),
   file: svg('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 18v-6M9 15l3-3 3 3"/>'),
   paste: svg('<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1M9 10h6M9 14h6"/>'),
@@ -495,25 +502,84 @@ const wallAt = t => run.startedAt + run.pausedTotal + t * 1000;
 async function startRun(found, steps) {
   // Everything that needs the tap's user gesture happens before any await.
   voice.unlock();
-  keepAlive.play().catch(() => {});
+  keepAliveOn();
   wake.on();
-  let t = 0;
-  const laid = steps.map((s, i) => { const x = { ...s, index: i, start: t, end: t + s.seconds }; t = x.end; return x; });
-  const cues = state.voiceOn ? buildCues(steps, found.day.workoutCode, !!found.day.outdoor) : [];
-  run = { found, steps: laid, cues, total: t, startedAt: 0, pausedAt: null, pausedTotal: 0, next: 0, done: false, loading: true, fallback: [] };
+  run = newRun(found, steps, state.ftp);
   go('#/timer');
-  if (state.voiceOn) {
-    const maxMin = Math.ceil(Math.max(...steps.map(s => s.seconds)) / 60);
-    const extra = [['Workout ended.'], resumeSegs(1)];
-    for (let m = 1; m <= maxMin; m++) extra.push(durSegs(m * 60));
-    for (let s = 1; s < 60; s++) extra.push(durSegs(s));
-    try { await voice.prepare([...cues.map(c => c.segments), ...extra]); } catch { /* falls back to speech */ }
-  }
+  await prepareVoice(run);
   run.loading = false;
   run.startedAt = Date.now();
+  saveRun();
   scheduleFrom(0);
   renderTimer();
 }
+
+function newRun(found, steps, ftp) {
+  let t = 0;
+  const laid = steps.map((s, i) => { const x = { ...s, index: i, start: t, end: t + s.seconds }; t = x.end; return x; });
+  const cues = state.voiceOn ? buildCues(steps, found.day.workoutCode, !!found.day.outdoor) : [];
+  return { found, ftp, steps: laid, cues, total: t, startedAt: 0, pausedAt: null, pausedTotal: 0, next: 0, done: false, loading: true, fallback: [] };
+}
+
+async function prepareVoice(r) {
+  if (!state.voiceOn) return;
+  const maxMin = Math.ceil(Math.max(...r.steps.map(s => s.seconds)) / 60);
+  const extra = [['Workout ended.'], resumeSegs(1)];
+  for (let m = 1; m <= maxMin; m++) extra.push(durSegs(m * 60));
+  for (let s = 1; s < 60; s++) extra.push(durSegs(s));
+  try { await voice.prepare([...r.cues.map(c => c.segments), ...extra]); } catch { /* falls back to speech */ }
+}
+
+// The running ride is saved, so a reload (iOS drops pages left in the
+// background for a while) picks it up where the clock says it is.
+function saveRun() {
+  if (!run || run.done || run.loading) { store.set('run', null); return; }
+  store.set('run', { title: run.found.day.title, ftp: run.ftp, startedAt: run.startedAt, pausedAt: run.pausedAt, pausedTotal: run.pausedTotal });
+}
+
+function restoreRun() {
+  const saved = store.get('run', null);
+  if (!saved || !state.plan) return;
+  const found = findRide(state.plan, saved.title);
+  // A ride left running more than 12 hours ago was never finished: drop it.
+  if (!found || !(Date.now() - saved.startedAt < 12 * 3600e3)) { store.set('run', null); return; }
+  run = newRun(found, rideSteps(found.day, state.plan, saved.ftp ?? state.ftp), saved.ftp ?? state.ftp);
+  Object.assign(run, { loading: false, startedAt: saved.startedAt, pausedAt: saved.pausedAt ?? null, pausedTotal: saved.pausedTotal || 0 });
+  // Audio and the wake lock need a tap; the timer shows a banner until then.
+  run.needsPrepare = state.voiceOn;
+  run.needsWake = true;
+  wake.on();
+}
+
+// Any tap during a ride brings back what iOS took away: the voice after a
+// restore, or after another app's sound or leaving the app interrupted it.
+function voiceLost() {
+  return state.voiceOn && (run.needsPrepare || !voice.running);
+}
+function rearm() {
+  if (!run || run.done || run.loading || run.arming) return;
+  if (!voiceLost() && !run.needsWake) return;
+  run.needsWake = false;
+  voice.unlock();
+  keepAliveOn();
+  if (!wake.sentinel) wake.on();
+  if (!state.voiceOn) return;
+  const reschedule = () => {
+    voice.cancel();
+    if (!run || run.done || run.pausedAt != null) return;
+    // A Resume tapped while the clips were still loading still says "Resuming".
+    const t = elapsed();
+    const lead = Date.now() - (run.resumedAt || 0) < 3000 ? [{ at: Date.now(), segments: resumeSegs(currentStep(t).end - t), countdown: false }] : [];
+    scheduleFrom(t, lead);
+  };
+  if (run.needsPrepare) {
+    run.needsPrepare = false;
+    const r = run;
+    r.arming = true;
+    prepareVoice(r).then(() => { r.arming = false; if (run === r) reschedule(); });
+  } else reschedule();
+}
+for (const ev of ['touchend', 'click']) document.addEventListener(ev, rearm, { capture: true, passive: true });
 
 // Queue every remaining cue on the audio clock; anything without clips is
 // spoken from the timer loop when it falls due.
@@ -534,13 +600,16 @@ function togglePause() {
   if (run.pausedAt == null) {
     run.pausedAt = Date.now();
     voice.cancel();
+    saveRun();
   } else {
     const t = elapsed();
     run.pausedTotal += Date.now() - run.pausedAt;
     run.pausedAt = null;
+    run.resumedAt = Date.now();
     const step = currentStep(t);
     // "Resuming" and the time left; later cues follow the step's new end time.
     scheduleFrom(t, state.voiceOn ? [{ at: Date.now(), segments: resumeSegs(step.end - t), countdown: false }] : []);
+    saveRun();
   }
   renderTimer();
 }
@@ -558,6 +627,7 @@ function finishRun() {
 function endRun() {
   run.done = true;
   run.doneAt = Date.now();
+  saveRun();
   const thisRun = run;
   setTimeout(() => {
     if (run !== thisRun) return;
@@ -574,6 +644,7 @@ function closeRun(dest) {
   wake.off();
   keepAlive.pause();
   run = null;
+  saveRun();
   go(dest || `#/week/${week}`);
 }
 
@@ -587,9 +658,9 @@ function tick() {
       if (t - item.t < 3) voice.speak(item.segments);
     }
     // If iOS suspended the audio clock, queued cues are late: reschedule.
-    if (state.voiceOn && Math.abs(voice.drift()) > 0.5) {
+    // (drift() is 0 while the audio is stopped; a tap restarts it.)
+    if (state.voiceOn && !run.needsPrepare && Math.abs(voice.drift()) > 0.5) {
       voice.cancel();
-      if (voice.ctx && voice.ctx.state !== 'running') voice.ctx.resume().catch(() => {});
       scheduleFrom(t);
     }
     if (t >= run.total) { endRun(); return; }
@@ -614,6 +685,7 @@ function renderTimer() {
       <div class="hrline num" id="tHr"></div>
       <div class="rpe hidden" id="tRpe">${'<i></i>'.repeat(10)}</div>
       <div class="spacer"></div>
+      <button class="voicewarn hidden" id="tVoice">${ICON.volume}<span id="tVoiceTx"></span></button>
       <div class="next" id="tNextBox"><div class="nb" id="tNb"></div><div class="tx"><span>Next</span><b id="tNext"></b></div></div>
       <div class="ctrls">
         <button class="main${paused ? ' resume' : ''}" id="tPause" ${run.loading ? 'disabled' : ''}>${paused ? `${ICON.play}Resume` : `${ICON.pause}Pause`}</button>
@@ -647,6 +719,9 @@ function updateTimer() {
   if (el.textContent !== clock) { el.textContent = clock; el.className = `big num${clock.length >= 7 ? ' len7' : clock.length >= 5 ? ' len5' : ''}`; }
   $('#tBar').className = step.type;
   $('#tBar').style.width = `${Math.min(100, (t - step.start) / step.seconds * 100)}%`;
+  const lost = !paused && voiceLost();
+  $('#tVoice').classList.toggle('hidden', !lost);
+  if (lost) $('#tVoiceTx').textContent = run.needsPrepare ? 'Ride picked up where you were. Tap to turn voice cues back on.' : 'Voice cues were stopped by iPhone. Tap to turn them back on.';
 
   if (run.lastIdx === step.index && run.lastPaused === paused) return;
   run.lastIdx = step.index;
@@ -790,8 +865,10 @@ function renderSettings() {
     <div class="list" id="sHist">${ftpHistoryHtml()}</div>
     <div class="gl">Voice</div>
     <div class="list">
-      <div class="li"><div class="ico green">${ICON.volume}</div><div class="tx"><b>Voice cues</b><span>Works with the silent switch on</span></div>
+      <div class="li"><div class="ico green">${ICON.volume}</div><div class="tx"><b>Voice cues</b><span>Spoken cues for every step</span></div>
         <label class="switch"><input type="checkbox" id="sVoice" ${state.voiceOn ? 'checked' : ''} aria-label="Voice cues"><i></i></label></div>
+      <div class="li"><div class="ico grey">${ICON.music}</div><div class="tx"><b>Play over music</b><span>Music keeps playing. Needs the ringer switch on</span></div>
+        <label class="switch"><input type="checkbox" id="sMix" ${state.mixMusic ? 'checked' : ''} aria-label="Play over music"><i></i></label></div>
       <button class="li" id="sTest"><div class="ico grey">${ICON.play}</div><div class="tx"><b>Test voice volume</b><span>Plays a sample cue</span></div><span class="chev">${ICON.right}</span></button>
     </div>
     <div class="gl">Plan</div>
@@ -821,6 +898,7 @@ function renderSettings() {
   $('#sFtpDown').onclick = () => commit(state.ftp - 1);
   $('#sFtpUp').onclick = () => commit(state.ftp + 1);
   $('#sVoice').onchange = e => { state.voiceOn = e.target.checked; save('voiceOn'); };
+  $('#sMix').onchange = e => { state.mixMusic = voice.mix = e.target.checked; save('mixMusic'); };
   $('#sTest').onclick = async () => {
     voice.unlock();
     const segs = ['Rep 1 of 2.', '205 watts', '12 minutes'];
@@ -996,10 +1074,11 @@ document.addEventListener('keydown', e => {
   }
 });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { wake.refresh(); tick(); }
+  if (document.visibilityState === 'visible') { wake.refresh(); if (run && !run.done) voice.wake(); tick(); }
 });
 setInterval(tick, 200);
 (function frame() { if (run && !run.done) updateTimer(); requestAnimationFrame(frame); })();
 
+restoreRun();
 route();
 window.__rt = { state, get run() { return run; }, voice };
