@@ -556,6 +556,10 @@ function restoreRun() {
 function voiceLost() {
   return state.voiceOn && (run.needsPrepare || !voice.running);
 }
+// The banner waits a few seconds, since iOS usually restarts the audio itself.
+function voiceLostForAWhile() {
+  return state.voiceOn && (run.needsPrepare || (!voice.running && run.lostSince != null && Date.now() - run.lostSince > 4000));
+}
 function rearm() {
   if (!run || run.done || run.loading || run.arming) return;
   if (!voiceLost() && !run.needsWake) return;
@@ -570,7 +574,10 @@ function rearm() {
     // A Resume tapped while the clips were still loading still says "Resuming".
     const t = elapsed();
     const lead = Date.now() - (run.resumedAt || 0) < 3000 ? [{ at: Date.now(), segments: resumeSegs(currentStep(t).end - t), countdown: false }] : [];
-    scheduleFrom(t, lead);
+    // Audio not running yet: the timer loop schedules once it starts.
+    if (!voice.running) { run.lostSince ??= Date.now(); return; }
+    run.lostSince = null;
+    scheduleFrom(t, lead, 4);
   };
   if (run.needsPrepare) {
     run.needsPrepare = false;
@@ -583,8 +590,12 @@ for (const ev of ['touchend', 'click']) document.addEventListener(ev, rearm, { c
 
 // Queue every remaining cue on the audio clock; anything without clips is
 // spoken from the timer loop when it falls due.
-function scheduleFrom(t, lead = []) {
+// replay: also repeat the latest cue that fell due in the last `replay`
+// seconds (one that an audio interruption cut off), starting now.
+function scheduleFrom(t, lead = [], replay = 0) {
   if (!state.voiceOn) return;
+  const cut = replay ? run.cues.filter(c => !c.countdown && c.t < t && c.t >= t - replay).pop() : null;
+  if (cut) lead = [...lead, { at: Date.now(), segments: cut.segments, countdown: false }];
   const items = [...lead, ...run.cues.filter(c => c.t >= t).map(c => ({ at: wallAt(c.t), segments: c.segments, countdown: c.countdown, t: c.t }))];
   const missing = voice.schedule(items);
   run.fallback = missing.filter(i => i.t != null);
@@ -606,6 +617,7 @@ function togglePause() {
     run.pausedTotal += Date.now() - run.pausedAt;
     run.pausedAt = null;
     run.resumedAt = Date.now();
+    if (voice.running) run.lostSince = null;
     const step = currentStep(t);
     // "Resuming" and the time left; later cues follow the step's new end time.
     scheduleFrom(t, state.voiceOn ? [{ at: Date.now(), segments: resumeSegs(step.end - t), countdown: false }] : []);
@@ -657,11 +669,22 @@ function tick() {
       const item = run.fallback.shift();
       if (t - item.t < 3) voice.speak(item.segments);
     }
-    // If iOS suspended the audio clock, queued cues are late: reschedule.
-    // (drift() is 0 while the audio is stopped; a tap restarts it.)
-    if (state.voiceOn && !run.needsPrepare && Math.abs(voice.drift()) > 0.5) {
-      voice.cancel();
-      scheduleFrom(t);
+    // iOS can stop the audio for a moment (often right as a ride starts, or
+    // after another app's sound): ask it to carry on, about once a second.
+    // Only if that keeps failing does the timer ask for a tap.
+    // Queued cues are dropped when it stops, so they can't all play at once
+    // when it comes back.
+    if (state.voiceOn && !run.needsPrepare) {
+      if (!voice.running) {
+        if (run.lostSince == null) { run.lostSince = Date.now(); voice.cancel(); }
+        if (!(Date.now() - (run.lastWake || 0) < 1000)) { run.lastWake = Date.now(); voice.wake(); }
+      } else if (run.lostSince != null || Math.abs(voice.drift()) > 0.5) {
+        // Running again (or its clock slipped): reschedule from now,
+        // repeating a cue the stop cut off.
+        run.lostSince = null;
+        voice.cancel();
+        scheduleFrom(t, [], 4);
+      }
     }
     if (t >= run.total) { endRun(); return; }
   }
@@ -719,7 +742,7 @@ function updateTimer() {
   if (el.textContent !== clock) { el.textContent = clock; el.className = `big num${clock.length >= 7 ? ' len7' : clock.length >= 5 ? ' len5' : ''}`; }
   $('#tBar').className = step.type;
   $('#tBar').style.width = `${Math.min(100, (t - step.start) / step.seconds * 100)}%`;
-  const lost = !paused && voiceLost();
+  const lost = !paused && voiceLostForAWhile();
   $('#tVoice').classList.toggle('hidden', !lost);
   if (lost) $('#tVoiceTx').textContent = run.needsPrepare ? 'Ride picked up where you were. Tap to turn voice cues back on.' : 'Voice cues were stopped by iPhone. Tap to turn them back on.';
 
